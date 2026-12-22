@@ -2,8 +2,8 @@
 
 BASEDIR=$(dirname $0)
 
-VGPU="NVIDIA-Linux-x86_64-x.y.z-vgpu-kvm"
-GNRL="NVIDIA-Linux-x86_64-x.y.z"
+VGPU="NVIDIA-Linux-x86_64-595.71.03-vgpu-kvm"
+GNRL="NVIDIA-Linux-x86_64-595.71.05"
 
 VER_VGPU=`echo ${VGPU} | awk -F- '{print $4}'`
 VER_GNRL=`echo ${GNRL} | awk -F- '{print $4}'`
