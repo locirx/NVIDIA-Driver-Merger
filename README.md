@@ -72,6 +72,26 @@ To solve this, and to avoid doing it manually when containers are configured to 
 > [!NOTE]
 > The service was created for Proxmox. On a different host OS, check that `/usr/lib/systemd/system/nvidia-dev-init.service` is compatible with your system.
 
+## Adding support for a new driver version
+> [!NOTE]
+> The tool is available on the [`base`](https://github.com/locirx/NVIDIA-Driver-Merger/tree/base/tools) branch only.
+
+Starting from branch `595.71.05`, version-specific patch files are generated using `tools/make_version_diff.py`.
+
+If patches for your driver version are not available in any branch, you can generate them yourself by running the following commands from the repository root:
+```shell
+python3 tools/make_version_diff.py -o patches NVIDIA-Linux-x86_64-<version_vgpu>-vgpu-kvm/kernel/nvidia/nv-kernel.o_binary
+python3 tools/make_version_diff.py -o patches NVIDIA-Linux-x86_64-<version_higher>/libnvidia-ml.so.<version_higher>
+```
+This generates `blob-<version_vgpu>.diff` and `libnvidia-ml.so.<version_higher>.diff`, respectively.
+
+The script extracts the driver version from the file path. Therefore, `NVIDIA-Linux-x86_64-<version>` must match the name of the directory created when extracting the driver (an additional suffix is allowed):
+```shell
+sh NVIDIA-Linux-x86_64-<version>.run -x
+```
+
+The script requires Python 3.10 or later and uses only the standard library.
+
 ## Troubleshooting
 For any type of support needed, join the [Discord server](https://discord.gg/5rQsSV3Byq).
 
