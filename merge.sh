@@ -250,7 +250,7 @@ blobpatch ${TARGET}/libnvidia-ml.so.${VER_HGR} "$BASEDIR/patches/libnvidia-ml.so
 
 cp -p "$BASEDIR/patches/nvidia-dev-init.service" ${TARGET}/systemd/system
 sed -i "$(grep -n 'SYSTEMD_UNIT_SYMLINK' ${TARGET}/.manifest | tail -n1 | cut -d: -f1)a\\
-systemd/system/nvidia-dev-init.service 0444 SYSTEMD_UNIT MODULE:installer\\
+systemd/system/nvidia-dev-init.service 0444 SYSTEMD_UNIT INHERIT_PATH_DEPTH:2 MODULE:installer\\
 nvidia-dev-init.service 0000 SYSTEMD_UNIT_SYMLINK multi-user.target.wants MODULE:installer" ${TARGET}/.manifest
 echo "DONE"
 
