@@ -1,0 +1,31 @@
+1b310cec5baddefef24c0d4b6cec982f1a58e2cc77454de7f7da9809bd9e9ad3
+
+# Unconditionally return the NVML's version as the driver version, making merged builds work.
+# Patch: make `strncpy(g_driverVersion, ..., 31)` copy the hardcoded
+# version string instead of the one returned by the RM.
+000BDE74: 48 48
+000BDE75: 8B 8D
+000BDE76: B5 35
+000BDE77: B8 45
+000BDE78: FE A2
+000BDE79: FF 15
+000BDE7A: FF 00
+
+# Cosmetic: make the DEBUG log print the same hardcoded version string.
+# Only visible when running with `__NVML_DBG_LVL=DEBUG`.
+000BDEDF: 4C 4C
+000BDEE0: 8B 8D
+000BDEE1: AD 2D
+000BDEE2: B8 DA
+000BDEE3: FE A1
+000BDEE4: FF 15
+000BDEE5: FF 00
+
+# From: NULLderef <NULLderef@localhost.localdomain>
+# Subject: [PATCH] fix nvidia-smi process list in merged driver
+#
+# Identify `cConvertNvmlProcessInfoModeToRmId` using the debug strings,
+# and skip the code block that returns `*a5 = 1`, `*a4 = 0xA082`.
+000C0E1F: 74 EB
+
+36ac282ec9c892aeeabc118e42493b3bef4d0df221607e91ddaaa06a8c2e8983
