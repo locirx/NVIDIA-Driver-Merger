@@ -89,8 +89,8 @@ static void vup_hook_enable_cuda_naked(void)
 {
 	asm (
 		"endbr64                 \n"
-		"movb    $1, 0x<value1>(%r13) \n"	// sets the target field to 1
-		"cmpb    $0, 0x<value2>(%r14) \n"	// copies in the replaced instruction
+		"movb    $1, 0x324(%r13) \n"	// sets the target field to 1
+		"cmpb    $0, 0xaa9(%r14) \n"	// copies in the replaced instruction
 		ASM_RET
 	);
 }

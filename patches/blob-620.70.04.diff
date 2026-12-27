@@ -1,0 +1,29 @@
+39aa9c0bebc328fe15390b993d632b217c11130eff987fece755796a3792da1b
+
+# The function with the signature "F3 0F 1E FA 41 56 41 55 53 48 83 ED ??"
+# white-lists device IDs to support. Unconditionally return TRUE instead.
+000F4F24: 41 B8
+000F4F25: 56 01
+000F4F26: 41 00
+000F4F27: 55 00
+000F4F28: 53 00
+000F4F29: 48 C3
+000F4F2A: 83 90
+000F4F2B: ED 90
+000F4F2C: 20 90
+
+005A84DD: 74 90
+005A84DE: 07 90
+005A84E2: 00 01
+
+# Starting from major '620', NVIDIA added some extra checks during vGPU profiles load.
+# This patch skips the devId check between the GPU and the profile being listed as compatible,
+# enabling vGPU spoofing to work properly.
+000CB09C: 0F 90
+000CB09D: 85 90
+000CB09E: 18 90
+000CB09F: 05 90
+000CB0A0: 00 90
+000CB0A1: 00 90
+
+bdeeb1d7c7337e8a1155822e1e6d8b211fa9bafb91309a6317b8ad4061dd46c1
