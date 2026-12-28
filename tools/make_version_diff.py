@@ -4,6 +4,9 @@
 
 PATH_TO_BINARY is `nv-kernel.o_binary` or `libnvidia-ml.so.<ver>`, located
 inside a directory named `NVIDIA-Linux-x86_64-<ver>...`.
+
+The patch set is picked from the driver's major version: each PatchSet in
+TARGETS lists the majors it applies to (anything else is rejected).
 """
 
 import argparse
@@ -25,16 +28,26 @@ VERSION_RE      = re.compile(r"(?<![\d.])(\d+\.\d+\.\d+)(?![\d.])")
 
 MAX_FUNC_SIZE   = 0x2000                # 8 KB
 ENDBR64         = b"\xF3\x0F\x1E\xFA"
-ANCHOR_VALUE    = b"\xCE\x59\xBA\x0E"   # only used to locate the functions holding the patterns below
+ANCHOR_VALUE    = b"\xCE\x59\xBA\x0E"   # only used to locate the functions holding some of the patterns below
 
 # nv-kernel.o_binary
 DEVID_ALLOWLIST_PATTERN = (0xF3, 0x0F, 0x1E, 0xFA, 0x41, 0x56, 0x41, 0x55, 0x53, 0x48, 0x83, 0xED, None)
-SKIP_CHECK_PATTERN      = (0x85, 0xC0, 0x0F, 0x85, 0x9D, 0x00, 0x00, 0x00)
-FORCE_FLAG_PATTERN      = (0xC7, 0x45, 0x0C, 0x00, 0x00, 0x00, 0x00, 0xE9)
+#   vGPU 19 - 20 (major 580 - 595)
+SKIP_CHECK_PATTERN_580  = (0x85, 0xC0, 0x0F, 0x85, 0x9D, 0x00, 0x00, 0x00)
+FORCE_FLAG_PATTERN_580  = (0xC7, 0x45, 0x0C, 0x00, 0x00, 0x00, 0x00, 0xE9)
+#   vGPU 21 (major 620)
+FORCE_FLAG_PATTERN_620                      = (0x85, 0xC0, 0x74, 0x07, 0xC7, 0x45, 0x0C, 0x00, 0x00, 0x00, 0x00)
+SKIP_VGPU_PROFILE_DEVID_CHECK_PATTERN_620   = (0x39, 0xC8, 0x0F, 0x85, 0x18, 0x05, 0x00, 0x00)
+
 # libnvidia-ml.so.<ver>
-NVML_VERSION_PATTERN    = (0x48, 0x8B, 0xB5, 0xC8, 0xFE, 0xFF, 0xFF)
-NVML_DEBUG_PATTERN      = (0x4C, 0x8B, 0xAD, 0xC8, 0xFE, 0xFF, 0xFF)
-PROCINFO_JUMP_PATTERN   = (0x74, 0x27, 0xC7, 0x03, 0x01, 0x00, 0x00, 0x00, 0x41, 0xC7, 0x45, 0x00, 0x82, 0xA0, 0x00, 0x00)
+#   major 580 -> 595
+NVML_VERSION_PATTERN_580    = (0x48, 0x8B, 0xB5, 0xC8, 0xFE, 0xFF, 0xFF)
+NVML_DEBUG_PATTERN_580      = (0x4C, 0x8B, 0xAD, 0xC8, 0xFE, 0xFF, 0xFF)
+PROCINFO_JUMP_PATTERN_580   = (0x74, 0x27, 0xC7, 0x03, 0x01, 0x00, 0x00, 0x00, 0x41, 0xC7, 0x45, 0x00, 0x82, 0xA0, 0x00, 0x00)
+#   major 620+
+NVML_VERSION_PATTERN_620    = (0x48, 0x8B, 0xB5, 0xB8, 0xFE, 0xFF, 0xFF, 0xBA)
+NVML_DEBUG_PATTERN_620      = (0x4C, 0x8B, 0xAD, 0xB8, 0xFE, 0xFF, 0xFF)
+PROCINFO_JUMP_PATTERN_620   = (0x74, 0x37, 0x41, 0xC7, 0x45, 0x00, 0x01, 0x00, 0x00, 0x00, 0x41, 0xC7, 0x06, 0x82, 0xA0, 0x00, 0x00)
 
 
 def sha256_hex(mm: mmap.mmap) -> str:
@@ -55,6 +68,15 @@ def extract_driver_version(path: Path) -> str:
 def fmt_pattern(pattern: Pattern) -> str:
     return " ".join("??" if byte is None else f"{byte:02X}" for byte in pattern)
 
+def compile_pattern(pattern: Pattern) -> re.Pattern[bytes]:
+    if not pattern:
+        raise ValueError("empty pattern")
+
+    return re.compile(
+        b"".join(b"." if byte is None else re.escape(bytes([byte])) for byte in pattern),
+        re.DOTALL
+    )
+
 def expect_one(offsets, pattern: Pattern, max_reported: int = 10) -> int:
     offsets = sorted(set(offsets))
     if len(offsets) != 1:
@@ -68,13 +90,7 @@ def expect_one(offsets, pattern: Pattern, max_reported: int = 10) -> int:
 
 def find_unique_pattern(mm: mmap.mmap, pattern: Pattern, max_reported: int = 10) -> int:
     """Search the whole file; `None` in the pattern is a wildcard."""
-    if not pattern:
-        raise ValueError("empty pattern")
-
-    regex = re.compile(
-        b"".join(b"." if byte is None else re.escape(bytes([byte])) for byte in pattern),
-        re.DOTALL
-    )
+    regex = compile_pattern(pattern)
 
     offsets = []
     pos = 0
@@ -92,8 +108,8 @@ def find_func_bounds(mm: mmap.mmap, offset: int) -> tuple[int, int] | None:
     return (start, end) if end >= 0 else None
 
 def find_in_anchored_funcs(mm: mmap.mmap, pattern: Pattern) -> int:
-    """Search only inside the functions that contain ANCHOR_VALUE (no wildcards)."""
-    needle = bytes(pattern)
+    """Search only inside the functions that contain ANCHOR_VALUE; `None` is a wildcard."""
+    regex = compile_pattern(pattern)
 
     funcs = set()
     pos = mm.find(ANCHOR_VALUE)
@@ -104,11 +120,10 @@ def find_in_anchored_funcs(mm: mmap.mmap, pattern: Pattern) -> int:
 
     hits = set()
     for start, end in funcs:
-        func = mm[start:end]
-        pos = func.find(needle)
-        while pos != -1:
-            hits.add(start + pos)
-            pos = func.find(needle, pos + 1)
+        pos = start
+        while (match := regex.search(mm, pos, end)):
+            hits.add(match.start())
+            pos = match.start() + 1
 
     return expect_one(hits, pattern)
 
@@ -181,71 +196,113 @@ class Patch:
     locate: Callable[[mmap.mmap, Pattern], int] = find_unique_pattern
 
 @dataclass(frozen=True)
+class PatchSet:
+    majors: tuple[int, ...]
+    patches: tuple[Patch, ...]
+
+@dataclass(frozen=True)
 class Target:
     filename: str   # input file name
     output: str     # output diff name
-    patches: tuple[Patch, ...]
+    patch_sets: tuple[PatchSet, ...]
 
-TARGETS = [
+    def patches_for(self, version: str) -> tuple[Patch, ...]:
+        major = int(version.split(".", 1)[0])
+        for ps in self.patch_sets:
+            if major in ps.majors:
+                return ps.patches
+        supported = sorted(m for ps in self.patch_sets for m in ps.majors)
+        raise ValueError(f"unsupported driver major {major} (supported: {', '.join(map(str, supported))})")
+
+DEVID_ALLOWLIST_PATCH = Patch(
+    DEVID_ALLOWLIST_PATTERN,
+    (None, None, None, None, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3, 0x90, 0x90, 0x90),
+    comment=(
+        "# The function with the signature \"F3 0F 1E FA 41 56 41 55 53 48 83 ED ??\"\n"
+        "# white-lists device IDs to support. Unconditionally return TRUE instead."
+    )
+)
+
+def nvml_patches(version_pattern: Pattern, debug_pattern: Pattern, procinfo_pattern: Pattern) -> tuple[Patch, ...]:
+    return (
+        Patch(
+            version_pattern,
+            mov_to_lea_version,
+            comment=(
+                "# Unconditionally return the NVML's version as the driver version, making merged builds work.\n"
+                "# Patch: make `strncpy(g_driverVersion, ..., 31)` copy the hardcoded\n"
+                "# version string instead of the one returned by the RM."
+            )
+        ),
+        Patch(
+            debug_pattern,
+            mov_to_lea_version,
+            comment=(
+                "# Cosmetic: make the DEBUG log print the same hardcoded version string.\n"
+                "# Only visible when running with `__NVML_DBG_LVL=DEBUG`."
+            )
+        ),
+        Patch(
+            procinfo_pattern,
+            (0xEB,),
+            comment=(
+                "# From: NULLderef <NULLderef@localhost.localdomain>\n"
+                "# Subject: [PATCH] fix nvidia-smi process list in merged driver\n"
+                "#\n"
+                "# Identify `cConvertNvmlProcessInfoModeToRmId` using the debug strings,\n"
+                "# and skip the code block that returns `*a5 = 1`, `*a4 = 0xA082`."
+            )
+        )
+    )
+
+TARGETS = (
     Target(
         filename="nv-kernel.o_binary",
         output="blob-{ver}.diff",
-        patches=(
-            Patch(
-                DEVID_ALLOWLIST_PATTERN,
-                (None, None, None, None, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3, 0x90, 0x90, 0x90),
-                comment=(
-                    "# The function with the signature \"F3 0F 1E FA 41 56 41 55 53 48 83 ED ??\"\n"
-                    "# white-lists device IDs to support. Unconditionally return TRUE instead."
+        patch_sets=(
+            PatchSet((580, 595), (
+                DEVID_ALLOWLIST_PATCH,
+                Patch(
+                    SKIP_CHECK_PATTERN_580,
+                    (0xE9, 0xA0, 0x00, 0x00, 0x00, 0x90, 0x90, 0x90),
+                    locate=find_in_anchored_funcs
+                ),
+                Patch(
+                    FORCE_FLAG_PATTERN_580,
+                    (None, None, None, 0x01, None, None, None),
+                    locate=find_in_anchored_funcs
                 )
-            ),
-            Patch(
-                SKIP_CHECK_PATTERN,
-                (0xE9, 0xA0, 0x00, 0x00, 0x00, 0x90, 0x90, 0x90),
-                locate=find_in_anchored_funcs
-            ),
-            Patch(
-                FORCE_FLAG_PATTERN,
-                (None, None, None, 0x01, None, None, None),
-                locate=find_in_anchored_funcs
-            )
+            )),
+            PatchSet((620,), (
+                DEVID_ALLOWLIST_PATCH,
+                Patch(
+                    FORCE_FLAG_PATTERN_620,
+                    (None, None, 0x90, 0x90, None, None, None, 0x01, None, None, None),
+                    locate=find_in_anchored_funcs
+                ),
+                Patch(
+                    SKIP_VGPU_PROFILE_DEVID_CHECK_PATTERN_620,
+                    (None, None, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90),
+                    comment=(
+                        "# `nvidia-vgpud` lists the vGPU profiles compatible with the GPU and passes them to the\n"
+                        "# kernel driver. Starting from driver 620 the kernel driver also checks the GPU's device ID\n"
+                        "# against the profile being loaded (`cmp eax, ecx; jnz`).\n"
+                        "# NOP the `jnz` so the check always passes and profiles listed for a spoofed device ID work."
+                    )
+                )
+            ))
         )
     ),
     Target(
         filename="libnvidia-ml.so.{ver}",
         output="libnvidia-ml.so.{ver}.diff",
-        patches=(
-            Patch(
-                NVML_VERSION_PATTERN,
-                mov_to_lea_version,
-                comment=(
-                    "# Unconditionally return the NVML's version as the driver version, making merged builds work.\n"
-                    "# Patch: make `strncpy(g_driverVersion, ..., 31)` copy the hardcoded\n"
-                    "# version string instead of the one returned by the RM."
-                )
-            ),
-            Patch(
-                NVML_DEBUG_PATTERN,
-                mov_to_lea_version,
-                comment=(
-                    "# Cosmetic: make the DEBUG log print the same hardcoded version string.\n"
-                    "# Only visible when running with `__NVML_DBG_LVL=DEBUG`."
-                )
-            ),
-            Patch(
-                PROCINFO_JUMP_PATTERN,
-                (0xEB,),
-                comment=(
-                    "# From: NULLderef <NULLderef@localhost.localdomain>\n"
-                    "# Subject: [PATCH] fix nvidia-smi process list in merged driver\n"
-                    "#\n"
-                    "# Identify `cConvertNvmlProcessInfoModeToRmId` using the debug strings,\n"
-                    "# and skip the code block that returns `*a5 = 1`, `*a4 = 0xA082`."
-                )
-            )
+        patch_sets=(
+            PatchSet((580, 595), nvml_patches(NVML_VERSION_PATTERN_580, NVML_DEBUG_PATTERN_580, PROCINFO_JUMP_PATTERN_580)),
+            PatchSet((620,), nvml_patches(NVML_VERSION_PATTERN_620, NVML_DEBUG_PATTERN_620, PROCINFO_JUMP_PATTERN_620))
         )
     )
-]
+)
+
 def pick_target(filename: str, version: str) -> Target:
     for target in TARGETS:
         if target.filename.format(ver=version) == filename:
@@ -282,20 +339,25 @@ def resolve(ctx: Context, patch: Patch) -> Resolved:
     return Resolved(patch, offset, old, new)
 
 def check_no_overlap(items: tuple[Resolved, ...]) -> None:
-    ranges = sorted((i.offset, i.offset + len(i.new)) for i in items)
-    for (_, prev_end), (start, _) in zip(ranges, ranges[1:]):
-        if start < prev_end:
-            raise ValueError(f"overlapping patches at 0x{start:X}")
+    # only the bytes a patch really changes count: `None` positions are left untouched
+    written: set[int] = set()
+    for i in items:
+        offsets = {i.offset + index for index, byte in enumerate(i.new) if byte is not None}
+        if (clash := written & offsets):
+            raise ValueError(f"overlapping patches at 0x{min(clash):X}")
+        written |= offsets
 
 def apply(mm: mmap.mmap, r: Resolved) -> None:
-    mm[r.offset:r.offset + len(r.new)] = bytes(old if new is None else new for old, new in zip(r.old, r.new))
+    for index, byte in enumerate(r.new):
+        if byte is not None:
+            mm[r.offset + index] = byte
 
 def generate_diff(mm: mmap.mmap, target: Target, version: str) -> str:
     ctx = Context(mm, version)
     hash_before = sha256_hex(mm)
 
     # phase 1: every search runs on the original file, so patch order never matters
-    resolved = tuple(resolve(ctx, p) for p in target.patches)
+    resolved = tuple(resolve(ctx, p) for p in target.patches_for(version))
     check_no_overlap(resolved)
 
     # phase 2: apply on the in-memory copy
@@ -332,5 +394,6 @@ def main() -> None:
     out_path = args.output_dir / target.output.format(ver=version)
     out_path.write_text(text)
     print(f"DONE -> {out_path}")
+
 if __name__ == "__main__":
     main()
